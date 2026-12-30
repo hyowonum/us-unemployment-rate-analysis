@@ -1,0 +1,170 @@
+---
+title: "Is U.S. Unemployment Trending Over Time?"
+author: "Hyowon Um, Ananya Jaiswal, Azlan Shahid, Adityan Srinivasan"
+output: html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE,
+                      fig.height = 3.5)
+library(tidyverse)
+library(lubridate)
+```
+
+```{r data}
+# Raw data: UNRATE.csv downloaded unedited from
+# https://fred.stlouisfed.org/graph/fredgraph.csv?id=UNRATE
+unrate_all <- read_csv("UNRATE.csv") %>%
+  rename(date = 1, rate = 2) %>%
+  mutate(date = as_date(date),
+         year = decimal_date(date)) %>%
+  arrange(date)
+
+unrate <- unrate_all %>%
+  drop_na(rate)
+
+n_months   <- nrow(unrate)
+first_date <- format(min(unrate$date), "%B %Y")
+last_date  <- format(max(unrate$date), "%B %Y")
+baseline   <- mean(unrate$rate)
+prop_above <- mean(unrate$rate > baseline)
+max_row    <- unrate %>% slice_max(rate, n = 1, with_ties = FALSE)
+min_row    <- unrate %>% slice_min(rate, n = 1, with_ties = TRUE)
+min_months <- paste(format(min_row$date, "%B"), collapse = " and ")
+```
+
+```{r model}
+model <- lm(rate ~ year, data = unrate)
+
+coefs <- summary(model)$coefficients
+b0    <- coefs["(Intercept)", "Estimate"]
+b1    <- coefs["year", "Estimate"]
+se_b1 <- coefs["year", "Std. Error"]
+t_b1  <- coefs["year", "t value"]
+p_b1  <- coefs["year", "Pr(>|t|)"]
+ci_b1 <- confint(model, "year", level = 0.95)
+r2    <- summary(model)$r.squared
+df_b1 <- model$df.residual
+
+unrate <- unrate %>%
+  mutate(fitted = fitted(model),
+         resid  = resid(model),
+         prev_resid = if_else(lag(date) == date %m-% months(1),
+                              lag(resid), NA_real_))
+
+lag_cor <- cor(unrate$resid, unrate$prev_resid, use = "complete.obs")
+```
+
+# Introduction
+
+The unemployment rate is one of the most closely watched numbers in the U.S. economy. It shapes household incomes, government spending, and interest rate decisions, and it is often used as a shorthand for whether the economy is "doing well." News coverage often describes unemployment as rising or falling over time, which raises a simple question: over the long run, is unemployment actually heading in one direction, or does it just rise and fall around the same level?
+
+**Question of interest:** Is there a linear relationship between time and the U.S. monthly unemployment rate from `r first_date` to `r last_date`?
+
+**Thesis:** The best-fit straight line rises by only about 0.09 percentage points per decade, a tiny change compared to the swings during recessions and recoveries. Because neighboring months tend to move together, the data give only limited evidence of a lasting rise, and time alone tells us very little about the unemployment rate.
+
+# Background
+
+The data come from Federal Reserve Economic Data (FRED), a database maintained by the Federal Reserve Bank of St. Louis, series UNRATE: https://fred.stlouisfed.org/series/UNRATE. The numbers themselves are produced by the U.S. Bureau of Labor Statistics (BLS) using the Current Population Survey, a monthly survey of about 60,000 households. The unemployment rate is the percentage of people in the labor force who do not have a job, are actively looking for one, and are available to work.
+
+Each row of the data represents one month, along with the national unemployment rate for that month. The data contain `r n_months` months, from `r first_date` to `r last_date`.
+
+| Variable | Description |
+|---|---|
+| `date` | The month of the measurement (recorded as the first day of the month) |
+| `rate` | The unemployment rate for that month, as a percentage, adjusted to remove regular seasonal patterns |
+| `year` | The date written as a decimal year (for example, July 1990 is about 1990.5), created by us from `date` |
+
+A few unusual factors could affect our results. The rates are **seasonally adjusted**, meaning predictable yearly patterns (like extra summer jobs or holiday hiring) have been removed so months can be compared fairly. The BLS has also updated its survey methods several times since 1948. Finally, the data include several major economic shocks, such as the early-1980s recessions, the 2008 financial crisis, and the COVID-19 pandemic, which caused an extreme one-month spike in April 2020. One month (October 2025) has no recorded value in the data, so it was removed before the analysis.
+
+```{r plot-ts}
+ggplot(unrate_all, aes(x = date, y = rate)) +
+  geom_line(color = "gray40") +
+  geom_smooth(method = "lm", se = FALSE, color = "red") +
+  geom_hline(yintercept = baseline, linetype = "dashed", color = "blue") +
+  annotate("text", x = as_date("1982-11-01"), y = 12.4,
+           label = "Early-1980s\nrecessions", size = 3) +
+  annotate("text", x = as_date("2009-10-01"), y = 11.6,
+           label = "2008 financial\ncrisis", size = 3) +
+  annotate("text", x = as_date("2020-04-01"), y = 15.5,
+           label = "COVID-19", size = 3) +
+  labs(title = "U.S. Monthly Unemployment Rate, 1948 to 2026",
+       subtitle = "Red: best-fit straight line. Blue dashed: long-run average",
+       x = "Date", y = "Unemployment rate (%)")
+```
+
+This graph shows that unemployment does not move steadily in one direction. Instead, it jumps up sharply during recessions and falls slowly during recoveries. The red straight line, which shows the overall long-run direction, is almost flat and stays close to the long-run average of `r round(baseline, 2)`% (blue). This supports our thesis: whatever long-run trend exists is small compared to the large ups and downs of the economy.
+
+For context, unemployment was above its long-run average in `r round(100 * prop_above, 1)`% of months. The highest rate was `r max_row$rate`% in `r format(max_row$date, "%B %Y")`, and the lowest was `r min_row$rate[1]`% in `r min_months` `r format(min_row$date[1], "%Y")`.
+
+# Statistical Analysis
+
+**Method.** We use simple linear regression, with time (`year`) as the explanatory variable and the unemployment rate (`rate`) as the response:
+
+$$\text{rate}_i = \beta_0 + \beta_1 \cdot \text{year}_i + \varepsilon_i, \quad \varepsilon_i \text{ independent}, \ \varepsilon_i \sim N(0, \sigma)$$
+
+Here $\sigma$ is the standard deviation of the errors. We treat the observed months as a sample from the underlying process that generates the U.S. unemployment rate.
+
+**Parameter of interest.** $\beta_1$, the true average change in the unemployment rate (in percentage points) per year.
+
+**Hypotheses.** We use a two-sided t-test for the slope at significance level $\alpha = 0.05$:
+
+$$H_0: \beta_1 = 0 \quad \text{versus} \quad H_A: \beta_1 \neq 0$$
+
+**Checking assumptions.**
+
+```{r plot-resid}
+ggplot(unrate, aes(x = date, y = resid)) +
+  geom_line(color = "gray40") +
+  geom_hline(yintercept = 0, color = "red") +
+  labs(title = "Residuals Over Time",
+       x = "Date", y = "Residual (percentage points)")
+```
+
+*Linearity and constant variance:* The residuals are not randomly scattered around 0. They follow long waves that match economic cycles, and their spread changes over time (for example, the April 2020 spike). Neither assumption is well met.
+
+```{r plot-lag}
+ggplot(drop_na(unrate, prev_resid), aes(x = prev_resid, y = resid)) +
+  geom_point(alpha = 0.3) +
+  labs(title = "Each Month's Residual vs. the Previous Month's Residual",
+       x = "Previous month's residual", y = "Current month's residual")
+```
+
+*Independence:* Each residual is almost perfectly correlated with the previous month's residual (lag-1 correlation = `r round(lag_cor, 3)`). The independence assumption is strongly violated.
+
+```{r plot-hist}
+ggplot(unrate, aes(x = resid)) +
+  geom_histogram(binwidth = 0.5, color = "black", fill = "steelblue") +
+  labs(title = "Distribution of Residuals",
+       x = "Residual (percentage points)", y = "Number of months")
+```
+
+*Normality:* The residuals are right-skewed rather than normal, because unemployment spikes upward during recessions. With `r n_months` observations, the t-test is somewhat robust to this, but the other violations remain.
+
+**Results.**
+
+| Quantity | Value |
+|---|---|
+| Estimated slope $\hat{\beta}_1$ | `r signif(b1, 3)` percentage points per year |
+| Standard error $SE(\hat{\beta}_1)$ | `r signif(se_b1, 3)` |
+| Test statistic $t = \hat{\beta}_1 / SE(\hat{\beta}_1)$ | `r round(t_b1, 2)` |
+| Degrees of freedom | `r df_b1` |
+| Two-sided p-value | `r format(p_b1, scientific = FALSE, digits = 3)` |
+| 95% CI for $\beta_1$ | (`r signif(ci_b1[1], 3)`, `r signif(ci_b1[2], 3)`) |
+| $R^2$ | `r round(r2, 3)` |
+
+Since the p-value is `r ifelse(p_b1 < 0.05, "less than", "greater than")` $\alpha = 0.05$, we `r ifelse(p_b1 < 0.05, "reject", "fail to reject")` $H_0$ under the standard test. However, this p-value and confidence interval assume independent errors. Given the lag-1 residual correlation of `r round(lag_cor, 2)`, they overstate the certainty of the slope and are not reliable for deciding whether there is a long-run trend.
+
+# Discussion
+
+**What we found.** The best-fit straight line rises by about `r signif(b1 * 10, 2)` percentage points every ten years. To put that in perspective, that is less than a tenth of a percentage point per decade, while a single recession can raise unemployment by several percentage points within a year or two. Taken at face value, the standard test suggests this rise is between `r signif(ci_b1[1] * 10, 2)` and `r signif(ci_b1[2] * 10, 2)` percentage points per decade. However, that test assumes each month is unrelated to the one before, and in reality neighboring months move together. So the test is more confident than the data justify, and we cannot be sure the rise is a lasting trend rather than a result of the particular ups and downs in this period. The straight line explains only about `r round(100 * r2, 1)`% of the variation in unemployment rates across the observed months.
+
+**Connecting to our question.** We asked whether there is a linear relationship between time and the unemployment rate. The best-fit line tilts slightly upward, but the evidence that this reflects a lasting rise is limited, and the tilt is so small that it is not useful for describing or predicting unemployment. This matches our thesis: unemployment is best described as rising and falling around a fairly stable average of about `r round(baseline, 1)`%, driven by recessions and recoveries rather than by the passage of time.
+
+**Shortcomings.** Our method assumes that each month is independent of the others and that the relationship follows a straight line, and neither is true here. Unemployment changes slowly, so each month is very similar to the month before. Because of this, our analysis treats the data as containing more independent information than it really does, which makes the trend look more certain than it should. The data are also affected by changes in how the government has run its survey over the decades, and by rare extreme events like the COVID-19 pandemic. Finally, because unemployment depends on changing economic conditions, our straight-line trend should not be used to predict unemployment far into the future.
+
+**Future work.** Future studies could use methods designed for data collected over time, which account for each month depending on the last. It would also be useful to compare unemployment with other economic measures, such as economic growth, inflation, or interest rates, which likely explain much more of the ups and downs than time alone. Looking at unemployment for different states or demographic groups could show whether some groups are affected by recessions more than others. Future research could also explore why unemployment may have crept upward over the decades, such as changes in the makeup of the workforce or in how the economy creates jobs.
+
+# References
+
+U.S. Bureau of Labor Statistics, Unemployment Rate [UNRATE], retrieved from FRED, Federal Reserve Bank of St. Louis. https://fred.stlouisfed.org/series/UNRATE
